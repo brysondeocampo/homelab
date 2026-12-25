@@ -30,7 +30,7 @@ Diagram source: [`docs/images/architecture.svg`](docs/images/architecture.svg).
 | **my-vps** | IONOS VPS, 2 vCPU, Debian 12 | Headscale control server behind Caddy, second exit node |
 | **ryzener** | Ryzen 5 3600 desktop, Arch Linux | Main workstation; holds the backup drive |
 | Laptop (Arch) and iPhone | — | How I reach everything when I'm away |
-| Laptop server | — | Isolated box on the tailnet (`tag:server`) |
+| Laptop server | — | At home; over the tailnet, ACLs limit it to other servers and exit nodes (`tag:server`) |
 
 ## Services
 | Service | Where | Why |

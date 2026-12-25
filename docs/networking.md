@@ -29,7 +29,7 @@ Routes and exit nodes must be approved on the server, and the ACL policy decides
 |---|---|
 | Laptop / iPhone at home | Direct on the LAN, or over the tailnet |
 | Laptop / iPhone away | Tailnet → Pi subnet route → LAN services; optional exit node for all traffic |
-| Laptop server | Tailnet only; ACLs keep it away from the LAN and personal devices |
+| Laptop server | On the home network. Over the tailnet, ACLs limit it to other servers and exit nodes. ACLs don't cover direct LAN traffic, so full isolation would need a separate VLAN or guest network (next step) |
 | xeonserver | Its own tailnet node plus a static LAN address; the containers have static LAN addresses |
 
 ## Lessons learned
