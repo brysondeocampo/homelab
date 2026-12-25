@@ -17,29 +17,10 @@ by `<PLACEHOLDERS>`).
   backs up to an external drive with restic, then powers off only what it woke. Telegram alerts on failure.
 
 ## Architecture
-```mermaid
-flowchart LR
-  subgraph Internet
-    VPS["VPS (IONOS)<br/>Headscale + Caddy (HTTPS)<br/>exit node"]
-  end
-  subgraph Away["Away from home"]
-    Laptop["Laptop (Arch)<br/>daily driver"]
-    Phone["iPhone"]
-    LS["Laptop server<br/>tag:server"]
-  end
-  subgraph Home["Home LAN"]
-    Pi["Raspberry Pi 5<br/>subnet router + exit node<br/>Pi-hole, Syncthing, Uptime Kuma, UpSnap"]
-    PVE["xeonserver: Proxmox VE<br/>ZFS RAIDZ1 · LXC containers<br/>Immich, Nextcloud, Jellyfin, File Browser"]
-    PC["ryzener: desktop<br/>USB backup drive (restic)"]
-  end
-  Laptop & Phone & LS & Pi & PC & PVE -. "control (coordination only)" .-> VPS
-  Laptop & Phone == "WireGuard mesh" ==> Pi
-  Pi -- "LAN route" --> PVE
-  Pi -- "orchestrates backup · Wake-on-LAN" --> PVE
-  Pi -- "Wake-on-LAN" --> PC
-  PC -- "read-only SFTP pull" --> PVE
-```
+![Architecture: VPS running Headscale coordinates all devices; laptop and phone reach the home LAN through the Raspberry Pi over WireGuard; the Pi routes to the Proxmox server and wakes machines for backups; the desktop pulls backups read-only from the server](docs/images/architecture.png)
+
 The VPS only coordinates: traffic between devices goes directly over WireGuard (or through the VPS's relay as a fallback).
+Diagram source: [`docs/images/architecture.svg`](docs/images/architecture.svg).
 
 ## Hardware
 | Machine | Hardware | Role |
