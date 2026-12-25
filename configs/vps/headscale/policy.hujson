@@ -1,0 +1,20 @@
+// Headscale ACL policy (names generalized: user-a = me, user-b = a second person on the tailnet).
+// Default deny: anything not listed here is blocked.
+{
+  "tagOwners": {
+    "tag:server": ["user-a@"]
+  },
+  "acls": [
+    // my devices: each other, the tagged laptop servers, and exit nodes
+    { "action": "accept", "src": ["user-a@"], "dst": ["user-a@:*", "tag:server:*", "autogroup:internet:*"] },
+    // my devices: the home LAN through the Pi's subnet route
+    { "action": "accept", "src": ["user-a@"], "dst": ["<LAN_ROUTE>:*"] },
+    // second user: the laptop servers and exit nodes only. Nothing can reach their devices.
+    { "action": "accept", "src": ["user-b@"], "dst": ["tag:server:*", "autogroup:internet:*"] },
+    // between the two users: ping only, to see each other's devices online. No SSH, no other ports.
+    { "action": "accept", "proto": "icmp", "src": ["user-a@"], "dst": ["user-b@:*"] },
+    { "action": "accept", "proto": "icmp", "src": ["user-b@"], "dst": ["user-a@:*"] },
+    // laptop servers: each other and exit nodes only, never the LAN or personal devices
+    { "action": "accept", "src": ["tag:server"], "dst": ["tag:server:*", "autogroup:internet:*"] }
+  ]
+}

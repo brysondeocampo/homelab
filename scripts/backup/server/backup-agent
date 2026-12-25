@@ -1,0 +1,68 @@
+#!/bin/bash
+# backup-agent: the only program the Pi's key may run on xeonserver (forced command in root's authorized_keys).
+#   changed       prints yes/no: did app data, container disks or /etc change since the last finished backup?
+#   prepare       takes snapshot daily-<date>_<time>, writes etc.tar (+ container copies if their disks changed); prints its name
+#   done <snap>   records <snap> as backed up (the Pi calls this after the PC saved it)
+#   poweroff      powers off, but only if no container runs and nobody is logged in
+# It never starts or stops a container.
+set -u
+st=${BA_STATE:-/var/lib/backup-agent}; mkdir -p "$st"
+sets=${BA_SETS:-"data/appdata rpool/data"}
+keep=7
+last=$(cat "$st/last" 2>/dev/null || true)
+
+etc_sum() {   # content of /etc, ignoring files Proxmox rewrites by itself
+  tar -C / --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+    --exclude='etc/pve/nodes/*/lrm_status' --exclude='etc/pve/.*' --exclude='etc/pve/priv/lock' \
+    -cf - etc 2>/dev/null | sha256sum | cut -c1-64
+}
+written_since() {   # written_since <snap> <dataset...>: bytes changed since <snap>; "new" if a dataset has no such snapshot
+  local d w total=0
+  for d in $(zfs list -H -o name -r -t filesystem "${@:2}" 2>/dev/null); do
+    w=$(zfs get -Hp -o value "written@$1" "$d" 2>/dev/null) || { echo new; return; }
+    [[ $w =~ ^[0-9]+$ ]] || { echo new; return; }
+    total=$((total + w))
+  done
+  echo "$total"
+}
+
+case "${SSH_ORIGINAL_COMMAND:-${*:-}}" in
+  changed)
+    [ -n "$last" ] || { echo yes; exit 0; }
+    w=$(written_since "$last" $sets)
+    if [ "$w" != 0 ] || [ "$(etc_sum)" != "$(cat "$st/etc.sum" 2>/dev/null)" ]; then echo yes; else echo no; fi ;;
+
+  prepare)
+    snap=daily-$(date +%F_%H%M)
+    disks=yes
+    [ -z "$last" ] || [ "$(written_since "$last" rpool/data)" != 0 ] || disks=no
+    [ -n "$(find /var/lib/vz/dump -name 'vzdump-lxc-*.tar' 2>/dev/null | head -1)" ] || disks=yes
+    for ds in $sets; do zfs list -H "$ds@$snap" >/dev/null 2>&1 || zfs snapshot -r "$ds@$snap" || exit 1; done
+    etc_sum > "$st/etc.pending"
+    # /etc as one tar file (keeps links, owners, permissions); the PC backs this up instead of reading /etc
+    ( umask 077; tar -C / --exclude='etc/pve/nodes/*/lrm_status' --exclude='etc/pve/.*' --exclude='etc/pve/priv/lock' \
+        -cf "$st/etc.tar.new" etc 2>/dev/null; [ $? -le 1 ] ) && mv "$st/etc.tar.new" "$st/etc.tar" || exit 1
+    if [ $disks = yes ]; then
+      vzdump --all 1 --mode snapshot --compress 0 --storage local --prune-backups keep-last=1 --quiet 1 >&2 || exit 1
+    fi
+    for ds in $sets; do   # keep the newest $keep, and always the last backed-up one
+      zfs list -H -o name -t snapshot -d 1 "$ds" | grep "^$ds@daily-" | sort | head -n -$keep |
+        while read -r old; do [ "${old#*@}" = "$last" ] || zfs destroy -r "$old"; done
+    done
+    echo "$snap" ;;
+
+  done\ daily-*)
+    snap=${SSH_ORIGINAL_COMMAND:-${*:-}}; snap=${snap#done }
+    [[ $snap =~ ^daily-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{4}$ ]] || { echo "bad name" >&2; exit 2; }
+    for ds in $sets; do zfs list -H "$ds@$snap" >/dev/null 2>&1 || { echo "no snapshot $snap" >&2; exit 2; }; done
+    echo "$snap" > "$st/last"
+    [ -e "$st/etc.pending" ] && mv "$st/etc.pending" "$st/etc.sum"
+    echo ok ;;
+
+  poweroff)
+    [ -z "$(pct list 2>/dev/null | awk 'NR>1 && $2=="running"')" ] || { echo "busy: a container is running"; exit 3; }
+    [ -z "$(who)" ] || { echo "busy: someone is logged in"; exit 3; }
+    echo "powering off"; systemctl poweroff --no-block ;;
+
+  *) echo "usage: changed | prepare | done <snap> | poweroff" >&2; exit 2 ;;
+esac

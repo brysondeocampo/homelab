@@ -1,0 +1,31 @@
+services:
+  headscale:
+    image: headscale/headscale:0.29.8
+    container_name: headscale
+    restart: unless-stopped
+    command: serve
+    read_only: true
+    tmpfs:
+      - /var/run/headscale
+    volumes:
+      - /srv/appdata/headscale/config:/etc/headscale
+      - /srv/appdata/headscale/data:/var/lib/headscale
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "3478:3478/udp"
+
+  caddy:
+    image: caddy:latest
+    container_name: caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /srv/docker/headscale/Caddyfile:/etc/caddy/Caddyfile
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

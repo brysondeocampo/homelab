@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily 03:00: back up xeonserver if it changed
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# xeon-backup run      back up the Proxmox server to the One Touch drive (the daily timer runs this)
+# xeon-backup list     show the saved versions
+# xeon-backup browse   open all versions as normal folders in ~/xeon-backup-view (Ctrl+c closes it)
+# The server's files come in read-only: its key can look but never change anything. Movies and shows are left out.
+# Restore steps: docs/backups.md.
+set -uo pipefail
+here=$(dirname "$(readlink -f "$0")")
+host=${XB_HOST:-root@<PVE_IP>} root=${XB_ROOT:-} key=${XB_KEY:-$HOME/.ssh/xeon_backup}
+drive=${XB_DRIVE:-/dev/disk/by-uuid/<DRIVE_UUID>}
+notify=${XB_NOTIFY:-$HOME/bin/notify.sh}
+state=${XB_STATE:-$HOME/.local/state/xeon-backup} mnt=${XB_MNT:-$HOME/.cache/xeon-backup}
+sshopt=(-o "IdentityFile=$key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
+[ -z "${XB_SSHOPT:-}" ] || read -ra extra <<< "$XB_SSHOPT"; sshopt+=(${extra[@]+"${extra[@]}"})
+mounted_drive= mounts=()
+mkdir -p "$state" "$mnt"
+
+say() { echo "$(date '+%F %T') $*" | tee -a "$state/log"; }
+tell() { "$notify" "$1" >/dev/null 2>&1 || true; }
+cleanup() {
+  for ((i=${#mounts[@]}-1; i>=0; i--)); do fusermount3 -u "${mounts[i]}" 2>/dev/null || fusermount3 -uz "${mounts[i]}"; done; mounts=()
+  [ -z "$mounted_drive" ] || { sync; udisksctl unmount -b "$drive" --no-user-interaction >/dev/null; mounted_drive=; }
+}
+trap cleanup EXIT; trap 'exit 130' INT TERM HUP
+fail() { say "FAILED: $1"; tell "Server backup failed: $1"; exit 1; }
+
+open_drive() {    # sets $repo
+  if [ -n "${XB_REPO:-}" ]; then repo=$XB_REPO; return; fi
+  [ -e "$drive" ] || return 1
+  local at; at=$(findmnt -nro TARGET "$drive" | head -1)
+  if [ -z "$at" ]; then
+    udisksctl mount -b "$drive" --no-user-interaction >/dev/null || return 2
+    mounted_drive=1; at=$(findmnt -nro TARGET "$drive" | head -1)
+  fi
+  repo=$(printf '%b' "$at")/xeonserver-backup
+}
+r() { restic -r "$repo" --insecure-no-password "$@"; }
+get() {    # get <folder on the server> <name here>
+  mkdir -p "$mnt/tree/$2"
+  sshfs "${sshopt[@]}" -o ro "$host:$root$1" "$mnt/tree/$2" || return 1
+  mounts+=("$mnt/tree/$2")
+}
+
+run() {
+  exec 9> "$state/lock"; flock -n 9 || { echo "already running"; exit 0; }
+  open_drive; case $? in
+    1) [ -z "${XB_SNAP:-}" ] || fail "the One Touch drive is not connected"
+       say "skipped: the drive is not connected"
+       ok=$(stat -c %Y "$state/last-ok" 2>/dev/null || echo 0)
+       if [ $(( $(date +%s) - ok )) -gt $((7*86400)) ]; then tell "No server backup for over a week. Connect the One Touch drive to your PC."; fi
+       exit 0 ;;
+    2) fail "could not open the drive" ;;
+  esac
+  ping -c1 -W3 "${host#*@}" >/dev/null 2>&1 || fail "the server does not answer"
+  mkdir -p "$mnt/server"
+  sshfs "${sshopt[@]}" -o ro "$host:$root/" "$mnt/server" || fail "could not read the server"
+  mounts+=("$mnt/server"); s=$mnt/server
+
+  # the snapshot the Pi asked for (XB_SNAP), else the newest one; the same one for every app
+  snap=${XB_SNAP:-$(ls "$s/data/appdata/.zfs/snapshot" 2>/dev/null | grep '^daily-' | sort | tail -1)}
+  [ -z "${XB_SNAP:-}" ] || [ -d "$s/data/appdata/.zfs/snapshot/$snap" ] || fail "snapshot $snap is missing on the server"
+  [ -n "$snap" ] || fail "no daily snapshot on the server"
+  age=$(( ($(date +%s) - $(date -d "${snap:6:10}" +%s)) / 86400 ))
+  [ $age -le 3 ] || tell "The newest snapshot on the server is $age days old. I am backing that one up, but its daily job needs a look."
+  get "/data/appdata/.zfs/snapshot/$snap" appdata || fail "could not read the app data"
+  for d in "$s"/data/appdata/*/; do    # apps with their own storage area need their own snapshot
+    n=$(basename "$d")
+    [ -d "$d/.zfs/snapshot" ] || continue
+    [ -d "$d/.zfs/snapshot/$snap" ] || fail "$n has no snapshot $snap"
+    get "/data/appdata/$n/.zfs/snapshot/$snap" "apps/$n" || fail "could not read $n"
+  done
+  get /var/lib/vz/dump containers || fail "could not read the container backups"
+  [ -n "$(find "$mnt/tree/containers" -name 'vzdump-*' 2>/dev/null | head -1)" ] || tell "The server has no copy of its containers. App data is still being backed up."
+  get /var/lib/backup-agent host-etc || fail "could not read the server settings"    # holds etc.tar, made by backup-agent prepare
+  [ -s "$mnt/tree/host-etc/etc.tar" ] || fail "the server settings file (etc.tar) is missing"
+
+  [ -e "$repo/config" ] || { mkdir -p "$repo"; r init >/dev/null || fail "could not create the backup folder"; }
+  say "start ($snap)"
+  # the server connection has no stable file numbers, so compare by size and time
+  r backup --host xeonserver --tag daily --ignore-inode --ignore-ctime --exclude "$mnt/tree/containers/*.dat" "$mnt/tree" > "$state/last-run" 2>&1
+  c=$?; tail -n 25 "$state/last-run" | grep -E "^(Files|Added|processed)" | tee -a "$state/log"
+  case $c in 0) ;; 3) fail "some files could not be read (details: $state/last-run)" ;; *) fail "restic stopped with error $c (details: $state/last-run)" ;; esac
+  r forget --host xeonserver --group-by host --keep-daily 7 --keep-weekly 4 --keep-monthly 6 --prune >> "$state/last-run" 2>&1 || fail "could not tidy old versions"
+  if [ "$(date +%u)" = 7 ] || [ ! -e "$state/last-ok" ]; then r check >> "$state/last-run" 2>&1 || fail "the backup check found errors"; say "check ok"; fi
+  first=; [ -e "$state/last-ok" ] || first=1
+  touch "$state/last-ok"; say "done"
+  [ -z "$first" ] || tell "First server backup finished. From now on I only message you if something goes wrong."
+}
+
+case "${1:-}" in
+  run) run ;;
+  list) open_drive || { echo "Connect the One Touch drive first."; exit 1; }; r snapshots ;;
+  browse) open_drive || { echo "Connect the One Touch drive first."; exit 1; }
+    mkdir -p ~/xeon-backup-view; echo "Open ~/xeon-backup-view/snapshots in your file manager. Ctrl+c here when finished."
+    trap : INT; r mount ~/xeon-backup-view; trap 'exit 130' INT ;;
+  *) sed -n 2,6p "$here/xeon-backup"; exit 1 ;;
+esac

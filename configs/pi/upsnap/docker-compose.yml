@@ -1,0 +1,10 @@
+services:
+  upsnap:
+    container_name: upsnap
+    image: ghcr.io/seriousm4x/upsnap:5
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - /srv/appdata/upsnap:/app/pb_data
+    environment:
+      - TZ=America/Chicago

@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# xeon-orchestrate: runs on the Pi, which is always on.
+#   poll     (hourly) if xeonserver is on, ask it whether its data changed since the last backup; remember the answer
+#   run      (03:00)  if something changed: wake ryzener and xeonserver if needed, snapshot, back up,
+#                     then power off only the machines this run woke up (and only if nobody is using them)
+#   status   show what the Pi knows
+# The Pi's key can only run backup-agent on xeonserver and pc-agent on ryzener. Nothing here starts a container.
+set -uo pipefail
+here=$(dirname "$(readlink -f "$0")")
+PVE=${XO_PVE:-root@<PVE_IP>}   PVE_MAC=${XO_PVE_MAC:-<PVE_MAC>}
+PC=${XO_PC:-bryson@<PC_TAILNET_IP>}     PC_MAC=${XO_PC_MAC:-<PC_MAC>}
+key=${XO_KEY:-$HOME/.ssh/xeon_orchestrate}
+st=${XO_STATE:-$HOME/.local/state/xeon-orchestrate}
+notify=${XO_NOTIFY:-$here/notify.sh}
+wait_pc=${XO_WAIT_PC:-300} wait_pve=${XO_WAIT_PVE:-600}
+mkdir -p "$st"
+sshopt=(-i "$key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 -o ServerAliveCountMax=6)
+
+say()  { echo "$(date '+%F %T') $*" | tee -a "$st/log"; }
+tell() { "$notify" "$1" >/dev/null 2>&1 || true; }
+on()   { ${XO_SSH:-ssh} "${sshopt[@]}" "$@"; }          # on <host> <command>
+up()   { on "$1" "${2:-check}" >/dev/null 2>&1; }       # pve answers 'changed', pc answers 'check'
+pve_up() { up "$PVE" changed; }
+pc_up()  { up "$PC" check; }
+wake() {   # Wake-on-LAN magic packet to <mac>
+  if [ -n "${XO_WAKE:-}" ]; then $XO_WAKE "$1"; return; fi
+  python3 -c '
+import socket,sys
+pkt=b"\xff"*6+bytes.fromhex(sys.argv[1].replace(":",""))*16
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.setsockopt(socket.SOL_SOCKET,socket.SO_BROADCAST,1)
+for a in ("255.255.255.255","<LAN_BROADCAST>"): s.sendto(pkt,(a,9))' "$1"
+}
+wait_for() {   # wait_for <pve|pc> <seconds>
+  local t=0
+  while [ $t -lt "$2" ]; do "${1}_up" && return 0; sleep 10; t=$((t+10)); done
+  return 1
+}
+
+woke_pc= woke_pve=
+finish() {   # power off only what this run woke up
+  local r
+  if [ -n "$woke_pve" ]; then r=$(on "$PVE" poweroff 2>&1); say "xeonserver: $r"; fi
+  if [ -n "$woke_pc" ];  then r=$(on "$PC" poweroff 2>&1);  say "ryzener: $r"; fi
+  woke_pc= woke_pve=
+}
+fail() { say "FAILED: $1"; tell "Server backup failed: $1"; exit 1; }
+
+poll() {
+  pve_up || exit 0
+  c=$(on "$PVE" changed 2>/dev/null) || exit 0
+  [[ $c =~ ^(yes|no)$ ]] && echo "$c" > "$st/changed"
+}
+
+run() {
+  exec 9> "$st/lock"; flock -n 9 || { echo "already running"; exit 0; }
+  trap finish EXIT
+  if pve_up; then
+    c=$(on "$PVE" changed 2>/dev/null) && [[ $c =~ ^(yes|no)$ ]] && echo "$c" > "$st/changed"
+  fi
+  changed=$(cat "$st/changed" 2>/dev/null || echo yes)    # unknown counts as changed
+  if [ "$changed" = no ]; then say "skipped: nothing changed on xeonserver since the last backup"; exit 0; fi
+
+  ok=$(stat -c %Y "$st/last-ok" 2>/dev/null || echo 0)
+  pc_up || { say "waking ryzener"; wake "$PC_MAC"; woke_pc=1; wait_for pc "$wait_pc" || fail "ryzener did not wake up (Wake-on-LAN)"; }
+  if [ "$(on "$PC" check 2>/dev/null)" != yes ]; then
+    say "skipped: the One Touch drive is not connected to ryzener"
+    [ $(( $(date +%s) - ok )) -le $((7*86400)) ] || tell "xeonserver has changes that are not backed up for over a week. Connect the One Touch drive to ryzener."
+    exit 0
+  fi
+  pve_up || { say "waking xeonserver"; wake "$PVE_MAC"; woke_pve=1; wait_for pve "$wait_pve" || fail "xeonserver did not wake up (Wake-on-LAN)"; }
+
+  snap=$(on "$PVE" prepare 2>"$st/prepare.err" | tail -1)
+  [[ $snap =~ ^daily-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{4}$ ]] || fail "the snapshot on xeonserver failed: $(tail -1 "$st/prepare.err")"
+  say "start $snap"
+  on "$PC" "run $snap" > "$st/last-run" 2>&1 || fail "the backup on ryzener stopped: $(grep FAILED "$st/last-run" | tail -1 | cut -d' ' -f3-)"
+  r=$(on "$PVE" "done $snap" 2>&1); [ "$r" = ok ] || fail "xeonserver did not record the backup: $r"
+  echo no > "$st/changed"; touch "$st/last-ok"
+  say "done $snap"
+  [ "$ok" != 0 ] || tell "First automatic server backup finished. From now on I only message you if something goes wrong."
+}
+
+status() {
+  echo "changed since last backup: $(cat "$st/changed" 2>/dev/null || echo unknown)"
+  echo "last finished backup: $( [ -e "$st/last-ok" ] && date -r "$st/last-ok" '+%F %T' || echo never)"
+  tail -n 8 "$st/log" 2>/dev/null
+}
+
+case "${1:-}" in
+  poll) poll ;; run) run ;; status) status ;;
+  *) sed -n 2,7p "$0"; exit 1 ;;
+esac

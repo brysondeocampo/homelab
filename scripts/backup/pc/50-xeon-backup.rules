@@ -1,0 +1,14 @@
+// Lets the backup (started by the Pi over ssh, with nobody logged in) mount the One Touch drive,
+// keep the PC awake while it runs, and power the PC off afterwards. Only for user bryson.
+polkit.addRule(function(action, subject) {
+  if (subject.user != "bryson") return;
+  var ok = [
+    "org.freedesktop.udisks2.filesystem-mount",
+    "org.freedesktop.udisks2.filesystem-mount-other-seat",
+    "org.freedesktop.login1.inhibit-block-sleep",
+    "org.freedesktop.login1.inhibit-block-idle",
+    "org.freedesktop.login1.power-off",
+    "org.freedesktop.login1.power-off-multiple-sessions"
+  ];
+  if (ok.indexOf(action.id) >= 0) return polkit.Result.YES;
+});

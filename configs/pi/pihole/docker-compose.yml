@@ -1,0 +1,15 @@
+services:
+  pihole:
+    container_name: pihole
+    image: pihole/pihole:latest
+    ports:
+      - "<PI_TAILNET_IP>:53:53/tcp"
+      - "<PI_TAILNET_IP>:53:53/udp"
+      - "<PI_TAILNET_IP>:80:80/tcp"
+    environment:
+      - TZ=America/Chicago
+      - FTLCONF_webserver_api_password=<PIHOLE_WEB_PASSWORD>
+      - FTLCONF_dns_listeningMode=ALL
+    volumes:
+      - /srv/appdata/pihole/etc-pihole:/etc/pihole
+    restart: unless-stopped

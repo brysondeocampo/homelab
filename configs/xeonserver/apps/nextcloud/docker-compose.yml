@@ -1,0 +1,15 @@
+services:
+  nextcloud:
+    image: lscr.io/linuxserver/nextcloud:31.0.7
+    container_name: nextcloud
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=America/Chicago
+    volumes:
+      - /srv/appdata/nextcloud/config:/config
+      - /srv/appdata/nextcloud/data:/data
+    ports:
+      - 7070:443
+    restart: unless-stopped
+

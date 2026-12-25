@@ -1,0 +1,5 @@
+headscale.example.com {
+    reverse_proxy headscale:8080 {
+        flush_interval -1
+    }
+}

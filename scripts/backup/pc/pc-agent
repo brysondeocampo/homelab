@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# pc-agent: the only program the Pi's key may run on ryzener (forced command in ~/.ssh/authorized_keys).
+#   check         prints yes/no: is the One Touch drive connected?
+#   run <snap>    backs up snapshot <snap> from xeonserver to the drive (xeon-backup run; the Pi sends any alert)
+#   poweroff      powers off, but only if nobody is using the PC (no desktop/console login, no interactive ssh)
+set -u
+here=$(dirname "$(readlink -f "$0")")
+drive=${XB_DRIVE:-/dev/disk/by-uuid/<DRIVE_UUID>}
+cmd=${SSH_ORIGINAL_COMMAND:-${*:-}}
+
+in_use() {   # a session on a seat (desktop or tty), or an ssh login with a terminal
+  local id seat tty remote
+  for id in $(loginctl list-sessions --no-legend | awk '{print $1}'); do
+    seat=$(loginctl show-session "$id" -p Seat --value 2>/dev/null)
+    tty=$(loginctl show-session "$id" -p TTY --value 2>/dev/null)
+    remote=$(loginctl show-session "$id" -p Remote --value 2>/dev/null)
+    [ -n "$seat" ] && return 0
+    [ "$remote" = yes ] && [[ $tty == pts/* ]] && return 0
+  done
+  return 1
+}
+
+case "$cmd" in
+  check) [ -e "$drive" ] && echo yes || echo no ;;
+  run\ daily-*)
+    snap=${cmd#run }
+    [[ $snap =~ ^daily-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{4}$ ]] || { echo "bad name" >&2; exit 2; }
+    XB_SNAP=$snap XB_NOTIFY=/bin/true exec systemd-inhibit --what=sleep:idle --who=xeon-backup --why="Server backup" "$here/../xeon-backup" run ;;
+  poweroff)
+    if in_use; then echo "busy: someone is using the PC"; exit 3; fi
+    echo "powering off"; systemctl poweroff --no-block ;;
+  *) echo "usage: check | run <snap> | poweroff" >&2; exit 2 ;;
+esac
